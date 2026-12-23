@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	apidocs "github.com/faisaladisoe/go-orders-api/api"
 	"github.com/faisaladisoe/go-orders-api/internal/platform/config"
 	"github.com/faisaladisoe/go-orders-api/internal/platform/httpserver"
 )
@@ -30,6 +31,7 @@ func main() {
 			"status": "ok",
 		})
 	})
+	apidocs.RegisterDocs(mux)
 
 	handler := httpserver.Chain(
 		mux,

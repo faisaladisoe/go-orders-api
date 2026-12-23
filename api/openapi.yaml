@@ -1,0 +1,31 @@
+openapi: 3.2.1
+info:
+  title: Go Orders API
+  version: 0.1.0
+  description: API contract for the Go Orders service.
+servers:
+  - url: /
+    description: Current server
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: Check service health
+      responses:
+        "200":
+          description: The service is healthy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
