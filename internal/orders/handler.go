@@ -19,6 +19,11 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
+func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("POST /orders", h.CreateOrder)
+	mux.HandleFunc("GET /orders/{id}", h.GetOrder)
+}
+
 func (h *Handler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 
@@ -64,9 +69,4 @@ func (h *Handler) GetOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpserver.WriteJSON(w, http.StatusOK, ToResponse(order))
-}
-
-func (h *Handler) Register(mux *http.ServeMux) {
-	mux.HandleFunc("POST /orders", h.CreateOrder)
-	mux.HandleFunc("GET /orders/{id}", h.GetOrder)
 }

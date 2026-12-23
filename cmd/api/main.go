@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,8 +11,10 @@ import (
 	"syscall"
 
 	apidocs "github.com/faisaladisoe/go-orders-api/api"
+	"github.com/faisaladisoe/go-orders-api/internal/orders"
 	"github.com/faisaladisoe/go-orders-api/internal/platform/config"
 	"github.com/faisaladisoe/go-orders-api/internal/platform/httpserver"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -19,11 +22,32 @@ func main() {
 		Level: slog.LevelInfo,
 	}))
 
-	cfg, err := config.Load()
-	if err != nil {
-		logger.Error("config load failed", "err", err)
+	if err := run(logger); err != nil {
+		logger.Error("application failed", "err", err)
 		os.Exit(1)
 	}
+}
+
+func run(logger *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("create database connection pool: %w", err)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(ctx); err != nil {
+		return fmt.Errorf("ping database: %w", err)
+	}
+
+	dbStore := orders.NewPostgresStore(pool)
+	dbService := orders.NewService(dbStore)
+	dbHandler := orders.NewHandler(dbService)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +55,7 @@ func main() {
 			"status": "ok",
 		})
 	})
+	dbHandler.Register(mux)
 	apidocs.RegisterDocs(mux)
 
 	handler := httpserver.Chain(
@@ -58,26 +83,22 @@ func main() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
-		close(errCh)
 	}()
 
 	select {
 	case err := <-errCh:
-		if err != nil {
-			logger.Error("server failed", "err", err)
-			os.Exit(1)
-		}
+		return fmt.Errorf("serve HTTP: %w", err)
 	case <-ctx.Done():
 		logger.Info("shutdown signal received")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			logger.Error("graceful shutdown failed", "err", err)
 			_ = srv.Close()
-			os.Exit(1)
+			return fmt.Errorf("graceful shutdown: %w", err)
 		}
 	}
 
 	logger.Info("server stopped cleanly")
+	return nil
 }
