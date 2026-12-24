@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	platformdb "github.com/faisaladisoe/go-orders-api/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -109,12 +110,11 @@ func newIntegrationStore(t *testing.T) (*pgxpool.Pool, *PostgresStore) {
 		t.Fatalf("ping isolated test pool: %v", err)
 	}
 
-	migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", "001_create_orders.sql"))
-	if err != nil {
-		t.Fatalf("read orders migration: %v", err)
+	if err := platformdb.Migrate(ctx, testPool); err != nil {
+		t.Fatalf("apply migrations: %v", err)
 	}
-	if _, err := testPool.Exec(ctx, string(migration)); err != nil {
-		t.Fatalf("apply orders migration: %v", err)
+	if err := platformdb.Migrate(ctx, testPool); err != nil {
+		t.Fatalf("reapply migrations: %v", err)
 	}
 
 	return testPool, NewPostgresStore(testPool)
