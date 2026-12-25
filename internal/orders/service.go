@@ -3,17 +3,21 @@ package orders
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 )
 
 const (
-	DefaultListLimit = 20
-	MaxListLimit     = 100
+	DefaultListLimit        = 20
+	MaxListLimit            = 100
+	maxIdempotencyKeyLength = 255
+	idempotencyKeyRetention = 24 * time.Hour
 )
 
 type cursorPayload struct {
@@ -49,14 +53,19 @@ func newUUIDv4() (string, error) {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", hexStr[0:8], hexStr[8:12], hexStr[12:16], hexStr[16:20], hexStr[20:32]), nil
 }
 
-func (s *Service) Create(ctx context.Context, req CreateOrderRequest) (Order, error) {
+func (s *Service) Create(ctx context.Context, idempotencyKey string, req CreateOrderRequest) (CreateOrderResult, error) {
 	customerID := strings.TrimSpace(req.CustomerID)
 	if customerID == "" || req.TotalCents <= 0 {
-		return Order{}, fmt.Errorf("%w: customer_id and positive total_cents are required", ErrInvalid)
+		return CreateOrderResult{}, fmt.Errorf("%w: customer_id and positive total_cents are required", ErrInvalid)
 	}
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if idempotencyKey == "" || len(idempotencyKey) > maxIdempotencyKeyLength {
+		return CreateOrderResult{}, fmt.Errorf("%w: Idempotency-Key is required and must be at most %d characters", ErrInvalid, maxIdempotencyKeyLength)
+	}
+	now := s.now()
 	id, err := newUUIDv4()
 	if err != nil {
-		return Order{}, fmt.Errorf("generate order id: %w", err)
+		return CreateOrderResult{}, fmt.Errorf("generate order id: %w", err)
 	}
 
 	order := Order{
@@ -64,13 +73,25 @@ func (s *Service) Create(ctx context.Context, req CreateOrderRequest) (Order, er
 		CustomerID: customerID,
 		TotalCents: req.TotalCents,
 		Status:     StatusPending,
-		CreatedAt:  s.now(),
+		CreatedAt:  now,
 	}
 
-	if err := s.store.Create(ctx, order); err != nil {
-		return Order{}, err
+	canonicalRequest, err := json.Marshal(CreateOrderRequest{
+		CustomerID: customerID,
+		TotalCents: req.TotalCents,
+	})
+	if err != nil {
+		return CreateOrderResult{}, fmt.Errorf("marshal canonical order request: %w", err)
 	}
-	return order, nil
+	requestHash := sha256.Sum256(canonicalRequest)
+
+	responseBody, err := json.Marshal(ToResponse(order))
+	if err != nil {
+		return CreateOrderResult{}, fmt.Errorf("marshal order response: %w", err)
+	}
+	responseBody = append(responseBody, '\n')
+
+	return s.store.Create(ctx, order, idempotencyKey, requestHash, http.StatusCreated, responseBody, now.Add(idempotencyKeyRetention))
 }
 
 func (s *Service) GetByID(ctx context.Context, id string) (Order, error) {

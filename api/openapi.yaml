@@ -22,6 +22,16 @@ paths:
     post:
       operationId: createOrder
       summary: Create an order
+      description: Repeated requests with the same key and payload replay the original response for 24 hours.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: A client-generated key unique for this customer and operation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
       requestBody:
         required: true
         content:
@@ -30,11 +40,17 @@ paths:
               $ref: "#/components/schemas/CreateOrderRequest"
       responses:
         "201":
-          description: The order was created.
+          description: The order was created or the original response was replayed.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/OrderResponse"
+        "409":
+          description: The key was already used with a different request payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "400":
           description: The request body or order fields are invalid.
           content:

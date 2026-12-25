@@ -43,13 +43,15 @@ func (h *Handler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	order, err := h.svc.Create(r.Context(), req)
+	result, err := h.svc.Create(r.Context(), r.Header.Get("Idempotency-Key"), req)
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
 
-	httpserver.WriteJSON(w, http.StatusCreated, ToResponse(order))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(result.StatusCode)
+	_, _ = w.Write(result.Body)
 }
 
 func (h *Handler) writeError(w http.ResponseWriter, err error) {
@@ -58,6 +60,8 @@ func (h *Handler) writeError(w http.ResponseWriter, err error) {
 		httpserver.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrNotFound):
 		httpserver.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "order not found"})
+	case errors.Is(err, ErrIdempotencyConflict):
+		httpserver.WriteJSON(w, http.StatusConflict, map[string]string{"error": "Idempotency-Key was already used with a different request"})
 	default:
 		httpserver.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 	}

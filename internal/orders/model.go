@@ -29,6 +29,12 @@ type OrderResponse struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type CreateOrderResult struct {
+	StatusCode int
+	Body       []byte
+	Replayed   bool
+}
+
 type ListOrdersResponse struct {
 	Items      []OrderResponse `json:"items"`
 	NextCursor string          `json:"next_cursor,omitempty"`
