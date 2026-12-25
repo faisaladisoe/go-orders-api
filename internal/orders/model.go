@@ -29,6 +29,11 @@ type OrderResponse struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+type ListOrdersResponse struct {
+	Items      []OrderResponse `json:"items"`
+	NextCursor string          `json:"next_cursor,omitempty"`
+}
+
 func ToResponse(o Order) OrderResponse {
 	return OrderResponse{
 		ID:         o.ID,

@@ -3,8 +3,10 @@ package orders
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/faisaladisoe/go-orders-api/internal/platform/httpserver"
 )
@@ -21,6 +23,7 @@ func NewHandler(svc *Service) *Handler {
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /orders", h.CreateOrder)
+	mux.HandleFunc("GET /orders", h.ListOrders)
 	mux.HandleFunc("GET /orders/{id}", h.GetOrder)
 }
 
@@ -69,4 +72,36 @@ func (h *Handler) GetOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpserver.WriteJSON(w, http.StatusOK, ToResponse(order))
+}
+
+func (h *Handler) ListOrders(w http.ResponseWriter, r *http.Request) {
+	limit := DefaultListLimit
+	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil {
+			h.writeError(w, fmt.Errorf("%w: limit must be an integer", ErrInvalid))
+			return
+		}
+		limit = parsed
+	}
+	if limit < 1 {
+		limit = 1
+	} else if limit > MaxListLimit {
+		limit = MaxListLimit
+	}
+
+	result, err := h.svc.List(r.Context(), r.URL.Query().Get("cursor"), limit)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	items := make([]OrderResponse, 0, len(result.Items))
+	for _, order := range result.Items {
+		items = append(items, ToResponse(order))
+	}
+	httpserver.WriteJSON(w, http.StatusOK, ListOrdersResponse{
+		Items:      items,
+		NextCursor: result.NextCursor,
+	})
 }

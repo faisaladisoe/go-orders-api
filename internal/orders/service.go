@@ -3,11 +3,28 @@ package orders
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 )
+
+const (
+	DefaultListLimit = 20
+	MaxListLimit     = 100
+)
+
+type cursorPayload struct {
+	CreatedAt string `json:"created_at"`
+	ID        string `json:"id"`
+}
+
+type ListResult struct {
+	Items      []Order
+	NextCursor string
+}
 
 type Service struct {
 	store Store
@@ -61,4 +78,65 @@ func (s *Service) GetByID(ctx context.Context, id string) (Order, error) {
 		return Order{}, fmt.Errorf("%w: id is required", ErrInvalid)
 	}
 	return s.store.GetByID(ctx, id)
+}
+
+func (s *Service) List(ctx context.Context, cursor string, limit int) (ListResult, error) {
+	if limit < 1 {
+		limit = 1
+	} else if limit > MaxListLimit {
+		limit = MaxListLimit
+	}
+
+	var afterCreatedAt *time.Time
+	var afterID string
+	if strings.TrimSpace(cursor) != "" {
+		var err error
+		afterCreatedAt, afterID, err = decodeCursor(cursor)
+		if err != nil {
+			return ListResult{}, fmt.Errorf("%w: invalid cursor", ErrInvalid)
+		}
+	}
+
+	items, err := s.store.List(ctx, afterCreatedAt, afterID, limit)
+	if err != nil {
+		return ListResult{}, err
+	}
+
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+
+	result := ListResult{Items: items}
+	if hasMore {
+		last := items[len(items)-1]
+		result.NextCursor = encodeCursor(last.CreatedAt, last.ID)
+	}
+	return result, nil
+}
+
+func encodeCursor(createdAt time.Time, id string) string {
+	payload, _ := json.Marshal(cursorPayload{
+		CreatedAt: createdAt.UTC().Format(time.RFC3339Nano),
+		ID:        id,
+	})
+	return base64.RawURLEncoding.EncodeToString(payload)
+}
+
+func decodeCursor(cursor string) (*time.Time, string, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var payload cursorPayload
+	if err := json.Unmarshal(decoded, &payload); err != nil {
+		return nil, "", err
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, payload.CreatedAt)
+	if err != nil || strings.TrimSpace(payload.ID) == "" {
+		return nil, "", fmt.Errorf("invalid cursor payload")
+	}
+	createdAt = createdAt.UTC()
+	return &createdAt, payload.ID, nil
 }
