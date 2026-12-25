@@ -5,3 +5,5 @@ CREATE TABLE orders (
     status TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX idx_orders_created_at_id ON orders (created_at DESC, id DESC);

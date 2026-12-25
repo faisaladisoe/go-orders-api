@@ -2,26 +2,72 @@ package orders
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 )
 
+type fakeIdempotencyKey struct {
+	customerID string
+	key        string
+}
+
+type fakeIdempotencyRecord struct {
+	requestHash [32]byte
+	result      CreateOrderResult
+}
+
 type fakeStore struct {
-	createCalls int
-	created     Order
-	createErr   error
+	createCalls    int
+	created        Order
+	createErr      error
+	createAttempts int
+	idempotency    map[fakeIdempotencyKey]fakeIdempotencyRecord
 
 	getByIDCalls int
 	gotID        string
 	order        Order
 	getErr       error
+
+	listCalls   int
+	listOrders  []Order
+	listErr     error
+	listAfter   *time.Time
+	listAfterID string
+	listLimit   int
 }
 
-func (s *fakeStore) Create(_ context.Context, order Order) error {
+func (s *fakeStore) Create(
+	_ context.Context,
+	order Order,
+	key string,
+	requestHash [32]byte,
+	responseStatus int,
+	responseBody []byte,
+	_ time.Time,
+) (CreateOrderResult, error) {
+	s.createAttempts++
+	if s.idempotency == nil {
+		s.idempotency = make(map[fakeIdempotencyKey]fakeIdempotencyRecord)
+	}
+	idemKey := fakeIdempotencyKey{customerID: order.CustomerID, key: key}
+	if record, ok := s.idempotency[idemKey]; ok {
+		if record.requestHash != requestHash {
+			return CreateOrderResult{}, ErrIdempotencyConflict
+		}
+		result := record.result
+		result.Replayed = true
+		return result, nil
+	}
+	if s.createErr != nil {
+		return CreateOrderResult{}, s.createErr
+	}
 	s.createCalls++
 	s.created = order
-	return s.createErr
+	result := CreateOrderResult{StatusCode: responseStatus, Body: responseBody}
+	s.idempotency[idemKey] = fakeIdempotencyRecord{requestHash: requestHash, result: result}
+	return result, nil
 }
 
 func (s *fakeStore) GetByID(_ context.Context, id string) (Order, error) {
@@ -30,40 +76,55 @@ func (s *fakeStore) GetByID(_ context.Context, id string) (Order, error) {
 	return s.order, s.getErr
 }
 
+func (s *fakeStore) List(_ context.Context, after *time.Time, afterID string, limit int) ([]Order, error) {
+	s.listCalls++
+	s.listAfter = after
+	s.listAfterID = afterID
+	s.listLimit = limit
+	return s.listOrders, s.listErr
+}
+
 func TestServiceCreate(t *testing.T) {
 	store := &fakeStore{}
 	service := NewService(store)
 	now := time.Date(2026, time.December, 23, 12, 0, 0, 0, time.UTC)
 	service.now = func() time.Time { return now }
 
-	order, err := service.Create(context.Background(), CreateOrderRequest{
+	result, err := service.Create(context.Background(), "create-key", CreateOrderRequest{
 		CustomerID: " customer-123 ",
 		TotalCents: 2500,
 	})
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
+	var response OrderResponse
+	if err := json.Unmarshal(result.Body, &response); err != nil {
+		t.Fatalf("decode Create() response: %v", err)
+	}
 
-	if order.ID == "" {
-		t.Error("Create() returned an empty ID")
+	if response.ID == "" {
+		t.Error("Create() response has an empty ID")
 	}
-	if order.CustomerID != "customer-123" {
-		t.Errorf("CustomerID = %q, want %q", order.CustomerID, "customer-123")
+	if response.CustomerID != "customer-123" {
+		t.Errorf("CustomerID = %q, want %q", response.CustomerID, "customer-123")
 	}
-	if order.TotalCents != 2500 {
-		t.Errorf("TotalCents = %d, want 2500", order.TotalCents)
+	if response.TotalCents != 2500 {
+		t.Errorf("TotalCents = %d, want 2500", response.TotalCents)
 	}
-	if order.Status != StatusPending {
-		t.Errorf("Status = %q, want %q", order.Status, StatusPending)
+	if response.Status != StatusPending {
+		t.Errorf("Status = %q, want %q", response.Status, StatusPending)
 	}
-	if !order.CreatedAt.Equal(now) {
-		t.Errorf("CreatedAt = %v, want %v", order.CreatedAt, now)
+	if !response.CreatedAt.Equal(now) {
+		t.Errorf("CreatedAt = %v, want %v", response.CreatedAt, now)
+	}
+	if result.StatusCode != 201 || result.Replayed {
+		t.Errorf("Create() result = %+v, want first-time 201 response", result)
 	}
 	if store.createCalls != 1 {
-		t.Errorf("store Create() calls = %d, want 1", store.createCalls)
+		t.Errorf("stored orders = %d, want 1", store.createCalls)
 	}
-	if store.created != order {
-		t.Errorf("stored order = %+v, want %+v", store.created, order)
+	if store.created.ID != response.ID {
+		t.Errorf("stored order ID = %q, want response ID %q", store.created.ID, response.ID)
 	}
 }
 
@@ -95,15 +156,30 @@ func TestServiceCreateInvalidRequest(t *testing.T) {
 			store := &fakeStore{}
 			service := NewService(store)
 
-			_, err := service.Create(context.Background(), tt.req)
+			_, err := service.Create(context.Background(), "create-key", tt.req)
 			if !errors.Is(err, ErrInvalid) {
 				t.Errorf("Create() error = %v, want %v", err, ErrInvalid)
 			}
-			if store.createCalls != 0 {
-				t.Errorf("store Create() calls = %d, want 0", store.createCalls)
+			if store.createAttempts != 0 {
+				t.Errorf("idempotent store calls = %d, want 0", store.createAttempts)
 			}
 		})
 	}
+
+	t.Run("requires idempotency key", func(t *testing.T) {
+		store := &fakeStore{}
+		service := NewService(store)
+		_, err := service.Create(context.Background(), " ", CreateOrderRequest{
+			CustomerID: "customer-123",
+			TotalCents: 100,
+		})
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("Create() error = %v, want %v", err, ErrInvalid)
+		}
+		if store.createAttempts != 0 {
+			t.Errorf("idempotent store calls = %d, want 0", store.createAttempts)
+		}
+	})
 }
 
 func TestServiceCreateStoreError(t *testing.T) {
@@ -111,15 +187,15 @@ func TestServiceCreateStoreError(t *testing.T) {
 	store := &fakeStore{createErr: storeErr}
 	service := NewService(store)
 
-	_, err := service.Create(context.Background(), CreateOrderRequest{
+	_, err := service.Create(context.Background(), "create-key", CreateOrderRequest{
 		CustomerID: "customer-123",
 		TotalCents: 100,
 	})
 	if !errors.Is(err, storeErr) {
 		t.Errorf("Create() error = %v, want wrapped %v", err, storeErr)
 	}
-	if store.createCalls != 1 {
-		t.Errorf("store Create() calls = %d, want 1", store.createCalls)
+	if store.createAttempts != 1 {
+		t.Errorf("idempotent store calls = %d, want 1", store.createAttempts)
 	}
 }
 
@@ -149,5 +225,41 @@ func TestServiceGetByID(t *testing.T) {
 	}
 	if store.getByIDCalls != 0 {
 		t.Errorf("store GetByID() calls for blank ID = %d, want 0", store.getByIDCalls)
+	}
+}
+
+func TestServiceList(t *testing.T) {
+	first := time.Date(2026, time.December, 25, 9, 0, 0, 0, time.UTC)
+	second := first.Add(-time.Minute)
+	store := &fakeStore{listOrders: []Order{
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d11", CreatedAt: first},
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d12", CreatedAt: second},
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d13", CreatedAt: second.Add(-time.Minute)},
+	}}
+	service := NewService(store)
+
+	result, err := service.List(context.Background(), "", 2)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(result.Items) != 2 {
+		t.Fatalf("List() items = %d, want 2", len(result.Items))
+	}
+	if result.NextCursor == "" {
+		t.Fatal("List() next cursor is empty")
+	}
+	if store.listLimit != 2 {
+		t.Errorf("store List() limit = %d, want 2", store.listLimit)
+	}
+	if store.listAfter != nil || store.listAfterID != "" {
+		t.Errorf("first page cursor = (%v, %q), want empty", store.listAfter, store.listAfterID)
+	}
+
+	after, id, err := decodeCursor(result.NextCursor)
+	if err != nil {
+		t.Fatalf("decode cursor: %v", err)
+	}
+	if after == nil || id != "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d12" {
+		t.Errorf("decoded cursor = (%v, %q), want second order", after, id)
 	}
 }
