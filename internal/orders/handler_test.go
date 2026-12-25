@@ -16,6 +16,7 @@ func TestHandlerCreateOrder(t *testing.T) {
 		body       string
 		wantStatus int
 		wantCalls  int
+		omitKey    bool
 	}{
 		{
 			name:       "creates order",
@@ -43,6 +44,12 @@ func TestHandlerCreateOrder(t *testing.T) {
 			body:       `{"customer_id":" ","total_cents":2500}`,
 			wantStatus: http.StatusBadRequest,
 		},
+		{
+			name:       "requires idempotency key",
+			body:       `{"customer_id":"customer-123","total_cents":2500}`,
+			wantStatus: http.StatusBadRequest,
+			omitKey:    true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -56,6 +63,9 @@ func TestHandlerCreateOrder(t *testing.T) {
 			NewHandler(service).Register(mux)
 
 			req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(tt.body))
+			if !tt.omitKey {
+				req.Header.Set("Idempotency-Key", "test-key")
+			}
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
 
@@ -94,6 +104,44 @@ func TestHandlerCreateOrder(t *testing.T) {
 				t.Errorf("CreatedAt = %v, want %v", response.CreatedAt, now)
 			}
 		})
+	}
+}
+
+func TestHandlerCreateOrderIdempotency(t *testing.T) {
+	store := &fakeStore{}
+	mux := http.NewServeMux()
+	NewHandler(NewService(store)).Register(mux)
+
+	send := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(body))
+		req.Header.Set("Idempotency-Key", "same-key")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	first := send(`{"customer_id":" customer-123 ","total_cents":2500}`)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first status = %d, want %d; body: %s", first.Code, http.StatusCreated, first.Body.String())
+	}
+
+	replay := send("{\n  \"total_cents\": 2500,\n  \"customer_id\": \"customer-123\"\n}")
+	if replay.Code != http.StatusCreated {
+		t.Fatalf("replay status = %d, want %d; body: %s", replay.Code, http.StatusCreated, replay.Body.String())
+	}
+	if replay.Body.String() != first.Body.String() {
+		t.Errorf("replay body = %q, want original body %q", replay.Body.String(), first.Body.String())
+	}
+	if store.createCalls != 1 {
+		t.Errorf("created orders = %d, want 1", store.createCalls)
+	}
+
+	conflict := send(`{"customer_id":"customer-123","total_cents":3000}`)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("conflict status = %d, want %d; body: %s", conflict.Code, http.StatusConflict, conflict.Body.String())
+	}
+	if store.createCalls != 1 {
+		t.Errorf("created orders after conflict = %d, want 1", store.createCalls)
 	}
 }
 
