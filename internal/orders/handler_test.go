@@ -170,3 +170,80 @@ func TestHandlerGetOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestHandlerListOrders(t *testing.T) {
+	times := []time.Time{
+		time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC),
+		time.Date(2026, time.December, 25, 11, 0, 0, 0, time.UTC),
+		time.Date(2026, time.December, 25, 10, 0, 0, 0, time.UTC),
+	}
+	store := &fakeStore{listOrders: []Order{
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d11", CustomerID: "customer-1", TotalCents: 1000, Status: StatusPending, CreatedAt: times[0]},
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d12", CustomerID: "customer-2", TotalCents: 2000, Status: StatusPending, CreatedAt: times[1]},
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d13", CustomerID: "customer-3", TotalCents: 3000, Status: StatusPending, CreatedAt: times[2]},
+	}}
+
+	mux := http.NewServeMux()
+	NewHandler(NewService(store)).Register(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/orders?limit=2", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if store.listCalls != 1 {
+		t.Errorf("store List() calls = %d, want 1", store.listCalls)
+	}
+	if store.listLimit != 2 {
+		t.Errorf("store List() limit = %d, want 2", store.listLimit)
+	}
+
+	var response ListOrdersResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(response.Items) != 2 {
+		t.Errorf("items = %d, want 2", len(response.Items))
+	}
+	if response.NextCursor == "" {
+		t.Error("next_cursor is empty, want another page")
+	}
+}
+
+func TestHandlerListOrdersClampsLimitAndRejectsInvalidCursor(t *testing.T) {
+	t.Run("clamps limit", func(t *testing.T) {
+		store := &fakeStore{}
+		mux := http.NewServeMux()
+		NewHandler(NewService(store)).Register(mux)
+
+		req := httptest.NewRequest(http.MethodGet, "/orders?limit=500", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		if store.listLimit != MaxListLimit {
+			t.Errorf("store List() limit = %d, want %d", store.listLimit, MaxListLimit)
+		}
+	})
+
+	t.Run("rejects invalid cursor", func(t *testing.T) {
+		store := &fakeStore{}
+		mux := http.NewServeMux()
+		NewHandler(NewService(store)).Register(mux)
+
+		req := httptest.NewRequest(http.MethodGet, "/orders?cursor=not-a-cursor", nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+		if store.listCalls != 0 {
+			t.Errorf("store List() calls = %d, want 0", store.listCalls)
+		}
+	})
+}

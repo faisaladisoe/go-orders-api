@@ -16,6 +16,13 @@ type fakeStore struct {
 	gotID        string
 	order        Order
 	getErr       error
+
+	listCalls   int
+	listOrders  []Order
+	listErr     error
+	listAfter   *time.Time
+	listAfterID string
+	listLimit   int
 }
 
 func (s *fakeStore) Create(_ context.Context, order Order) error {
@@ -28,6 +35,14 @@ func (s *fakeStore) GetByID(_ context.Context, id string) (Order, error) {
 	s.getByIDCalls++
 	s.gotID = id
 	return s.order, s.getErr
+}
+
+func (s *fakeStore) List(_ context.Context, after *time.Time, afterID string, limit int) ([]Order, error) {
+	s.listCalls++
+	s.listAfter = after
+	s.listAfterID = afterID
+	s.listLimit = limit
+	return s.listOrders, s.listErr
 }
 
 func TestServiceCreate(t *testing.T) {
@@ -149,5 +164,41 @@ func TestServiceGetByID(t *testing.T) {
 	}
 	if store.getByIDCalls != 0 {
 		t.Errorf("store GetByID() calls for blank ID = %d, want 0", store.getByIDCalls)
+	}
+}
+
+func TestServiceList(t *testing.T) {
+	first := time.Date(2026, time.December, 25, 9, 0, 0, 0, time.UTC)
+	second := first.Add(-time.Minute)
+	store := &fakeStore{listOrders: []Order{
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d11", CreatedAt: first},
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d12", CreatedAt: second},
+		{ID: "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d13", CreatedAt: second.Add(-time.Minute)},
+	}}
+	service := NewService(store)
+
+	result, err := service.List(context.Background(), "", 2)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(result.Items) != 2 {
+		t.Fatalf("List() items = %d, want 2", len(result.Items))
+	}
+	if result.NextCursor == "" {
+		t.Fatal("List() next cursor is empty")
+	}
+	if store.listLimit != 2 {
+		t.Errorf("store List() limit = %d, want 2", store.listLimit)
+	}
+	if store.listAfter != nil || store.listAfterID != "" {
+		t.Errorf("first page cursor = (%v, %q), want empty", store.listAfter, store.listAfterID)
+	}
+
+	after, id, err := decodeCursor(result.NextCursor)
+	if err != nil {
+		t.Fatalf("decode cursor: %v", err)
+	}
+	if after == nil || id != "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d12" {
+		t.Errorf("decoded cursor = (%v, %q), want second order", after, id)
 	}
 }

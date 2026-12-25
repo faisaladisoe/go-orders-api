@@ -66,7 +66,11 @@ func (s *PostgresStore) List(ctx context.Context, afterCreatedAt *time.Time, aft
 	if limit < 1 {
 		limit = 1
 	}
-	rows, err := s.pool.Query(ctx, query, afterCreatedAt, afterID, limit+1)
+	var afterIDParam any
+	if afterID != "" {
+		afterIDParam = afterID
+	}
+	rows, err := s.pool.Query(ctx, query, afterCreatedAt, afterIDParam, limit+1)
 	if err != nil {
 		return nil, fmt.Errorf("list orders: %w", err)
 	}

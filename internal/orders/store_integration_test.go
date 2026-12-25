@@ -53,6 +53,64 @@ func TestPostgresStoreIntegration(t *testing.T) {
 	}
 }
 
+func TestPostgresStoreListIntegration(t *testing.T) {
+	_, store := newIntegrationStore(t)
+	ctx := context.Background()
+
+	orders := []Order{
+		{
+			ID:         "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d21",
+			CustomerID: "customer-list-1",
+			TotalCents: 1000,
+			Status:     StatusPending,
+			CreatedAt:  time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC),
+		},
+		{
+			ID:         "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d22",
+			CustomerID: "customer-list-2",
+			TotalCents: 2000,
+			Status:     StatusPending,
+			CreatedAt:  time.Date(2026, time.December, 25, 11, 0, 0, 0, time.UTC),
+		},
+		{
+			ID:         "b3fa1f80-8c31-4f4f-9f4f-5f2e25a63d23",
+			CustomerID: "customer-list-3",
+			TotalCents: 3000,
+			Status:     StatusPending,
+			CreatedAt:  time.Date(2026, time.December, 25, 10, 0, 0, 0, time.UTC),
+		},
+	}
+	for _, order := range orders {
+		if err := store.Create(ctx, order); err != nil {
+			t.Fatalf("Create(%s) error = %v", order.ID, err)
+		}
+	}
+
+	firstPage, err := store.List(ctx, nil, "", 2)
+	if err != nil {
+		t.Fatalf("first List() error = %v", err)
+	}
+	if len(firstPage) != 3 {
+		t.Fatalf("first List() rows = %d, want limit + 1 = 3", len(firstPage))
+	}
+	if firstPage[0].ID != orders[0].ID || firstPage[1].ID != orders[1].ID {
+		t.Errorf("first page ordering = [%s %s], want newest two [%s %s]",
+			firstPage[0].ID, firstPage[1].ID, orders[0].ID, orders[1].ID)
+	}
+
+	after := orders[1].CreatedAt
+	secondPage, err := store.List(ctx, &after, orders[1].ID, 2)
+	if err != nil {
+		t.Fatalf("second List() error = %v", err)
+	}
+	if len(secondPage) != 1 {
+		t.Fatalf("second List() rows = %d, want 1", len(secondPage))
+	}
+	if secondPage[0].ID != orders[2].ID {
+		t.Errorf("second page ID = %s, want %s", secondPage[0].ID, orders[2].ID)
+	}
+}
+
 func newIntegrationStore(t *testing.T) (*pgxpool.Pool, *PostgresStore) {
 	t.Helper()
 
